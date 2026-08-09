@@ -86,10 +86,10 @@
       </select>
     </div>
 
-    <!-- 音量調整スライダー -->
+    <!-- 音量調整スライダー (最大10倍まで拡張) -->
     <div class="control-group">
-      <label for="volume">音量 (ゲイン): <span id="volVal">1.0</span></label>
-      <input type="range" id="volume" min="0" max="3" step="0.1" value="1.0">
+      <label for="volume">音量 (ゲイン): <span id="volVal">2.0</span></label>
+      <input type="range" id="volume" min="0" max="10" step="0.2" value="2.0">
     </div>
 
     <!-- エコー調整スライダー -->
@@ -118,54 +118,57 @@
     const echoSlider = document.getElementById('echo');
     const echoVal = document.getElementById('echoVal');
 
-    // マイクの開始 / 停止切り替え
     toggleBtn.addEventListener('click', async () => {
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        alert('【エラー】\niOSの仕様上、マイクを使用するにはページのURLが「https://」で始まっている必要があります。');
+        return;
+      }
+
       if (!isLive) {
         try {
-          // iOS対策: ユーザー操作（タップ）をきっかけにAudioContextを初期化
-          audioContext = new (window.AudioContext || window.webkitAudioContext)();
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (!AudioContextClass) {
+            alert('お使いのブラウザはWeb Audio APIに対応していません。');
+            return;
+          }
+          audioContext = new AudioContextClass();
           await audioContext.resume();
 
-          // マイクアクセス許可を取得
+          // 音質向上＆音量確保のための詳細設定（ノイズキャンセラー等を解除）
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
-              echoCancellation: false, // 自前でエコーを扱うためオフ
-              noiseSuppression: true,
-              autoGainControl: false
+              echoCancellation: false, // エコーキャンセラーをオフ（音の歪みを防ぐ）
+              noiseSuppression: false, // ノイズ抑制をオフ（声を小さくカットされるのを防ぐ）
+              autoGainControl: false   // 自動音量調節をオフ（勝手に音量が絞られるのを防ぐ）
             },
             video: false
           });
 
-          // 各音響ノードの作成
+          // ノードの作成
           microphoneNode = audioContext.createMediaStreamSource(stream);
-          gainNode = audioContext.createGain();               // 音量調整
-          delayNode = audioContext.createDelay();             // ディレイ（エコー）
-          feedbackGainNode = audioContext.createGain();      // エコーの残響率
-          filterNode = audioContext.createBiquadFilter();    // 音質フィルター（ラジオ風など）
+          gainNode = audioContext.createGain();               // 主音量調整
+          delayNode = audioContext.createDelay();             // エコー
+          feedbackGainNode = audioContext.createGain();      // 残響率
+          filterNode = audioContext.createBiquadFilter();    // 音質フィルター
 
-          // 初期値セット
+          // 初期値セット（初期音量を2.0倍に設定）
           gainNode.gain.value = parseFloat(volumeSlider.value);
           delayNode.delayTime.value = parseFloat(echoSlider.value);
-          feedbackGainNode.gain.value = 0.3; // 残響は30%減衰
-          filterNode.type = 'allpass';        // 通常時はフィルターを通さない
+          feedbackGainNode.gain.value = 0.3;
+          filterNode.type = 'allpass';
 
-          // オーディオ接続ルートの構築
-          // マイク -> フィルター -> 音量ノード
+          // 接続ルートの構築
+          // マイク -> フィルター -> 増幅用Gain -> 出力
           microphoneNode.connect(filterNode);
           filterNode.connect(gainNode);
-
-          // 音量ノード -> スピーカー出力
           gainNode.connect(audioContext.destination);
 
-          // ディレイ回路（音量ノード -> ディレイ -> スピーカー出力）
+          // エコー回路の接続
           gainNode.connect(delayNode);
           delayNode.connect(audioContext.destination);
-
-          // ディレイのループ処理（やまびこ効果）
           delayNode.connect(feedbackGainNode);
           feedbackGainNode.connect(delayNode);
 
-          // 選択されているプリセットを適用
           applyPreset(effectSelect.value);
 
           isLive = true;
@@ -174,10 +177,9 @@
           statusDiv.textContent = 'マイク使用中（スピーカーに出力中）';
         } catch (err) {
           console.error('マイクの起動に失敗しました:', err);
-          alert('マイクのアクセス許可が得られないか、対応していない環境です。');
+          alert('【マイク起動エラー】\nエラー名: ' + err.name + '\n詳細: ' + err.message);
         }
       } else {
-        // 停止処理
         if (microphoneNode) microphoneNode.disconnect();
         if (audioContext) await audioContext.close();
 
@@ -188,61 +190,57 @@
       }
     });
 
-    // プリセット切替処理
     function applyPreset(preset) {
       if (!audioContext || !delayNode || !feedbackGainNode || !filterNode) return;
 
       const now = audioContext.currentTime;
 
       switch (preset) {
-        case 'karaoke': // カラオケ風
+        case 'karaoke':
           delayNode.delayTime.setValueAtTime(0.18, now);
           feedbackGainNode.gain.setValueAtTime(0.35, now);
           filterNode.type = 'allpass';
           updateEchoSliderUI(0.18);
           break;
 
-        case 'yamabiko': // はっきり山びこ
+        case 'yamabiko':
           delayNode.delayTime.setValueAtTime(0.55, now);
           feedbackGainNode.gain.setValueAtTime(0.5, now);
           filterNode.type = 'allpass';
           updateEchoSliderUI(0.55);
           break;
 
-        case 'doubling': // 合唱・厚み
+        case 'doubling':
           delayNode.delayTime.setValueAtTime(0.04, now);
           feedbackGainNode.gain.setValueAtTime(0.2, now);
           filterNode.type = 'allpass';
           updateEchoSliderUI(0.04);
           break;
 
-        case 'radio': // メガホン / ラジオ風
+        case 'radio':
           delayNode.delayTime.setValueAtTime(0.02, now);
           feedbackGainNode.gain.setValueAtTime(0.1, now);
-          filterNode.type = 'bandpass';        // 特定の周波数帯のみ残す
-          filterNode.frequency.setValueAtTime(2000, now); // 2kHzを中心に切り出す
+          filterNode.type = 'bandpass';
+          filterNode.frequency.setValueAtTime(2000, now);
           updateEchoSliderUI(0.02);
           break;
 
-        case 'custom': // 手動
+        case 'custom':
         default:
           filterNode.type = 'allpass';
           break;
       }
     }
 
-    // エコースライダーの表示UI更新用関数
     function updateEchoSliderUI(val) {
       echoSlider.value = val;
       echoVal.textContent = parseFloat(val).toFixed(2);
     }
 
-    // ドロップダウン選択時のイベント
     effectSelect.addEventListener('change', (e) => {
       applyPreset(e.target.value);
     });
 
-    // 音量スライダー操作時のイベント
     volumeSlider.addEventListener('input', (e) => {
       const val = parseFloat(e.target.value);
       volVal.textContent = val.toFixed(1);
@@ -251,14 +249,10 @@
       }
     });
 
-    // エコースライダー操作時のイベント
     echoSlider.addEventListener('input', (e) => {
       const val = parseFloat(e.target.value);
       echoVal.textContent = val.toFixed(2);
-      
-      // スライダーを手動操作したらプリセット選択を「カスタム」に変更
       effectSelect.value = 'custom';
-      
       if (delayNode && audioContext) {
         delayNode.delayTime.setValueAtTime(val, audioContext.currentTime);
       }
