@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>多機能 Bluetoothボイスチェンジャーマイク</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 30px 20px;
+      margin: 0;
+      background-color: #f2f2f7;
+      color: #1c1c1e;
+    }
+    .card {
+      background: #ffffff;
+      padding: 24px;
+      border-radius: 16px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+      width: 100%;
+      max-width: 360px;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      font-size: 1.1rem;
+      font-weight: bold;
+      padding: 16px;
+      border: none;
+      border-radius: 12px;
+      background-color: #007aff;
+      color: white;
+      cursor: pointer;
+      margin-bottom: 20px;
+      transition: background-color 0.2s;
+    }
+    button:active {
+      opacity: 0.8;
+    }
+    .control-group {
+      margin-top: 18px;
+    }
+    label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.9rem;
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+    select, input[type="range"] {
+      width: 100%;
+      box-sizing: border-box;
+    }
+    select {
+      font-size: 1rem;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #c7c7cc;
+      background-color: #fff;
+    }
+    #status {
+      text-align: center;
+      font-size: 0.85rem;
+      color: #8e8e93;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <button id="toggleBtn">マイクを開始</button>
+
+    <!-- エフェクトプリセット選択 -->
+    <div class="control-group">
+      <label for="effectSelect">ボイスエフェクトプリセット</label>
+      <select id="effectSelect">
+        <option value="custom">カスタム（手動設定）</option>
+        <option value="karaoke">カラオケ風エコー</option>
+        <option value="yamabiko">はっきり山びこ</option>
+        <option value="doubling">声が重なる（合唱風）</option>
+        <option value="radio">メガホン / ラジオ風</option>
+      </select>
+    </div>
+
+    <!-- 音量調整スライダー -->
+    <div class="control-group">
+      <label for="volume">音量 (ゲイン): <span id="volVal">1.0</span></label>
+      <input type="range" id="volume" min="0" max="3" step="0.1" value="1.0">
+    </div>
+
+    <!-- エコー調整スライダー -->
+    <div class="control-group">
+      <label for="echo">エコー (遅延時間): <span id="echoVal">0.00</span> 秒</label>
+      <input type="range" id="echo" min="0" max="1" step="0.02" value="0.00">
+    </div>
+
+    <div id="status">停止中</div>
+  </div>
+
+  <script>
+    let audioContext;
+    let microphoneNode;
+    let gainNode;
+    let delayNode;
+    let feedbackGainNode;
+    let filterNode;
+    let isLive = false;
+
+    const toggleBtn = document.getElementById('toggleBtn');
+    const statusDiv = document.getElementById('status');
+    const effectSelect = document.getElementById('effectSelect');
+    const volumeSlider = document.getElementById('volume');
+    const volVal = document.getElementById('volVal');
+    const echoSlider = document.getElementById('echo');
+    const echoVal = document.getElementById('echoVal');
+
+    // マイクの開始 / 停止切り替え
+    toggleBtn.addEventListener('click', async () => {
+      if (!isLive) {
+        try {
+          // iOS対策: ユーザー操作（タップ）をきっかけにAudioContextを初期化
+          audioContext = new (window.AudioContext || window.webkitAudioContext)();
+          await audioContext.resume();
+
+          // マイクアクセス許可を取得
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false, // 自前でエコーを扱うためオフ
+              noiseSuppression: true,
+              autoGainControl: false
+            },
+            video: false
+          });
+
+          // 各音響ノードの作成
+          microphoneNode = audioContext.createMediaStreamSource(stream);
+          gainNode = audioContext.createGain();               // 音量調整
+          delayNode = audioContext.createDelay();             // ディレイ（エコー）
+          feedbackGainNode = audioContext.createGain();      // エコーの残響率
+          filterNode = audioContext.createBiquadFilter();    // 音質フィルター（ラジオ風など）
+
+          // 初期値セット
+          gainNode.gain.value = parseFloat(volumeSlider.value);
+          delayNode.delayTime.value = parseFloat(echoSlider.value);
+          feedbackGainNode.gain.value = 0.3; // 残響は30%減衰
+          filterNode.type = 'allpass';        // 通常時はフィルターを通さない
+
+          // オーディオ接続ルートの構築
+          // マイク -> フィルター -> 音量ノード
+          microphoneNode.connect(filterNode);
+          filterNode.connect(gainNode);
+
+          // 音量ノード -> スピーカー出力
+          gainNode.connect(audioContext.destination);
+
+          // ディレイ回路（音量ノード -> ディレイ -> スピーカー出力）
+          gainNode.connect(delayNode);
+          delayNode.connect(audioContext.destination);
+
+          // ディレイのループ処理（やまびこ効果）
+          delayNode.connect(feedbackGainNode);
+          feedbackGainNode.connect(delayNode);
+
+          // 選択されているプリセットを適用
+          applyPreset(effectSelect.value);
+
+          isLive = true;
+          toggleBtn.textContent = 'マイクを停止';
+          toggleBtn.style.backgroundColor = '#ff3b30';
+          statusDiv.textContent = 'マイク使用中（スピーカーに出力中）';
+        } catch (err) {
+          console.error('マイクの起動に失敗しました:', err);
+          alert('マイクのアクセス許可が得られないか、対応していない環境です。');
+        }
+      } else {
+        // 停止処理
+        if (microphoneNode) microphoneNode.disconnect();
+        if (audioContext) await audioContext.close();
+
+        isLive = false;
+        toggleBtn.textContent = 'マイクを開始';
+        toggleBtn.style.backgroundColor = '#007aff';
+        statusDiv.textContent = '停止中';
+      }
+    });
+
+    // プリセット切替処理
+    function applyPreset(preset) {
+      if (!audioContext || !delayNode || !feedbackGainNode || !filterNode) return;
+
+      const now = audioContext.currentTime;
+
+      switch (preset) {
+        case 'karaoke': // カラオケ風
+          delayNode.delayTime.setValueAtTime(0.18, now);
+          feedbackGainNode.gain.setValueAtTime(0.35, now);
+          filterNode.type = 'allpass';
+          updateEchoSliderUI(0.18);
+          break;
+
+        case 'yamabiko': // はっきり山びこ
+          delayNode.delayTime.setValueAtTime(0.55, now);
+          feedbackGainNode.gain.setValueAtTime(0.5, now);
+          filterNode.type = 'allpass';
+          updateEchoSliderUI(0.55);
+          break;
+
+        case 'doubling': // 合唱・厚み
+          delayNode.delayTime.setValueAtTime(0.04, now);
+          feedbackGainNode.gain.setValueAtTime(0.2, now);
+          filterNode.type = 'allpass';
+          updateEchoSliderUI(0.04);
+          break;
+
+        case 'radio': // メガホン / ラジオ風
+          delayNode.delayTime.setValueAtTime(0.02, now);
+          feedbackGainNode.gain.setValueAtTime(0.1, now);
+          filterNode.type = 'bandpass';        // 特定の周波数帯のみ残す
+          filterNode.frequency.setValueAtTime(2000, now); // 2kHzを中心に切り出す
+          updateEchoSliderUI(0.02);
+          break;
+
+        case 'custom': // 手動
+        default:
+          filterNode.type = 'allpass';
+          break;
+      }
+    }
+
+    // エコースライダーの表示UI更新用関数
+    function updateEchoSliderUI(val) {
+      echoSlider.value = val;
+      echoVal.textContent = parseFloat(val).toFixed(2);
+    }
+
+    // ドロップダウン選択時のイベント
+    effectSelect.addEventListener('change', (e) => {
+      applyPreset(e.target.value);
+    });
+
+    // 音量スライダー操作時のイベント
+    volumeSlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      volVal.textContent = val.toFixed(1);
+      if (gainNode && audioContext) {
+        gainNode.gain.setValueAtTime(val, audioContext.currentTime);
+      }
+    });
+
+    // エコースライダー操作時のイベント
+    echoSlider.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      echoVal.textContent = val.toFixed(2);
+      
+      // スライダーを手動操作したらプリセット選択を「カスタム」に変更
+      effectSelect.value = 'custom';
+      
+      if (delayNode && audioContext) {
+        delayNode.delayTime.setValueAtTime(val, audioContext.currentTime);
+      }
+    });
+  </script>
+</body>
+</html>
